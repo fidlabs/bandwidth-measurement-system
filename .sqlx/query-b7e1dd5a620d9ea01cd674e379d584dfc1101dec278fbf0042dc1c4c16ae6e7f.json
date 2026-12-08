@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE\n                    jobs\n               SET\n                    status = $1,\n                    details = details || JSONB_BUILD_OBJECT('error', $3::text)\n               WHERE\n                    id = $2\n                    AND status IN ('Created', 'Pending', 'Processing')\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "job_status",
+            "kind": {
+              "Enum": [
+                "Created",
+                "Pending",
+                "Processing",
+                "Completed",
+                "Failed",
+                "Canceled"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7e1dd5a620d9ea01cd674e379d584dfc1101dec278fbf0042dc1c4c16ae6e7f"
+}

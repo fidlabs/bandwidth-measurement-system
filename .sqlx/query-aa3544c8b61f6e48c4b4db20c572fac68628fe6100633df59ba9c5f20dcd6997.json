@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            INSERT INTO sub_jobs (id, job_id, status, type, details)\n            VALUES ($1, $2, $3, $4, $5)\n            RETURNING id, job_id, status as \"status!: SubJobStatus\", type as \"type!: SubJobType\", details, deadline_at\n            ",
+  "query": "\n            INSERT INTO sub_jobs (id, job_id, status, type, details, created_at)\n            VALUES ($1, $2, $3, $4, $5, clock_timestamp())\n            RETURNING id, job_id, status as \"status!: SubJobStatus\", type as \"type!: SubJobType\", details, deadline_at\n            ",
   "describe": {
     "columns": [
       {
@@ -100,5 +100,5 @@
       true
     ]
   },
-  "hash": "91039f4007f47184547ef7ea9e7aaefa783880ddf68f01b479f9a4857a2c5939"
+  "hash": "aa3544c8b61f6e48c4b4db20c572fac68628fe6100633df59ba9c5f20dcd6997"
 }

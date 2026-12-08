@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{
     prelude::{FromRow, Type},
     types::Json,
-    PgPool,
+    PgConnection, PgPool, Postgres, Transaction,
 };
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -101,6 +101,12 @@ pub struct JobDetails {
     pub note: Option<String>,
     pub log_interval_ms: i64,
     pub size_mb: i64,
+    /// The job is failed instead of started when it is still queued after this time
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<DateTime<Utc>>,
+    /// Reason why the scheduler failed the job
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 impl JobDetails {
     pub fn new(
@@ -121,6 +127,8 @@ impl JobDetails {
             note,
             log_interval_ms,
             size_mb,
+            not_after: None,
+            error: None,
         }
     }
 }
@@ -156,20 +164,34 @@ impl JobRepository {
         Self { pool }
     }
 
-    pub async fn create_job(
+    pub async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        self.pool.begin().await
+    }
+
+    /// Inserts the job, or returns `None` when a job with this id already exists.
+    /// A concurrent insert of the same id waits for the other transaction to finish.
+    pub async fn create_job_if_absent(
         &self,
+        conn: &mut PgConnection,
         job_id: Uuid,
         url: String,
         routing_key: &String,
         status: JobStatus,
         details: JobDetails,
-    ) -> Result<Job, sqlx::Error> {
+    ) -> Result<Option<Job>, sqlx::Error> {
         let job = sqlx::query_as!(
             Job,
-            r#"
-            INSERT INTO jobs (id, url, routing_key, status, details)
-            VALUES ($1, $2, $3, $4, $5)
-            RETURNING id, url, routing_key, status as "status!: JobStatus", details as "details!: serde_json::Value"
+            r#"INSERT INTO
+                    jobs (id, url, routing_key, status, details)
+               VALUES
+                    ($1, $2, $3, $4, $5)
+               ON CONFLICT (id) DO NOTHING
+               RETURNING
+                    id,
+                    url,
+                    routing_key,
+                    status AS "status!: JobStatus",
+                    details AS "details!: serde_json::Value"
             "#,
             job_id,
             url,
@@ -177,10 +199,37 @@ impl JobRepository {
             status as JobStatus,
             serde_json::to_value(details).unwrap(),
         )
-        .fetch_one(&self.pool)
+        .fetch_optional(conn)
         .await?;
 
         Ok(job)
+    }
+
+    /// Leaves a finished or canceled job unchanged and returns false for it
+    pub async fn fail_job_with_error(
+        &self,
+        conn: &mut PgConnection,
+        job_id: &Uuid,
+        error_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query!(
+            r#"UPDATE
+                    jobs
+               SET
+                    status = $1,
+                    details = details || JSONB_BUILD_OBJECT('error', $3::text)
+               WHERE
+                    id = $2
+                    AND status IN ('Created', 'Pending', 'Processing')
+            "#,
+            JobStatus::Failed as JobStatus,
+            job_id,
+            error_message,
+        )
+        .execute(conn)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
     }
 
     #[allow(dead_code)]
