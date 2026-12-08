@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{
     debug_handler,
     extract::{Query, State},
+    http::HeaderMap,
 };
 use axum_extra::extract::WithRejection;
 use common::api_response::*;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{job_repository::JobWithSubJobs, state::AppState};
+use crate::{job_repository::JobWithSubJobs, routes::is_authorized, state::AppState};
 
 #[derive(Deserialize, ToSchema, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -31,7 +32,12 @@ pub struct GetJobsResponse(pub Vec<JobWithSubJobs>);
     params (GetJobsQueryParams),
     description = r#"
 **Get paginated jobs with sub jobs.**
+
+Without a valid `Authorization: Bearer <token>` header, jobs that are not finished
+(`Created`, `Pending`, `Processing`) hide their target: `url` is an empty string and
+`details.entity` and `details.note` are omitted.
 "#,
+    security((), ("bearer_auth" = [])),
     responses(
         (status = 200, description = "Jobs Data", body = GetJobsResponse),
         (status = 400, description = "Bad Request", body = ErrorResponse),
@@ -46,8 +52,9 @@ pub async fn handle_get_jobs(
         ApiResponse<ErrorResponse>,
     >,
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<ApiResponse<GetJobsResponse>, ApiResponse<()>> {
-    let jobs = state
+    let mut jobs = state
         .repo
         .job
         .get_jobs_with_subjobs(
@@ -62,6 +69,11 @@ pub async fn handle_get_jobs(
                 bad_request("Failed to get job from the database")
             }
         })?;
+
+    if !is_authorized(&headers) {
+        jobs.iter_mut()
+            .for_each(JobWithSubJobs::hide_target_if_unfinished);
+    }
 
     Ok(ok_response(GetJobsResponse(jobs)))
 }

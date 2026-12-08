@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::Request,
+    http::HeaderMap,
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, post, put},
@@ -15,15 +16,20 @@ use crate::{
     state::AppState,
 };
 
+fn bearer_matches(headers: &HeaderMap, token: &str) -> bool {
+    headers
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == format!("Bearer {token}"))
+}
+
+pub fn is_authorized(headers: &HeaderMap) -> bool {
+    bearer_matches(headers, &CONFIG.auth_token)
+}
+
 async fn auth(req: Request, next: Next) -> Result<Response, ApiResponse<()>> {
-    if let Some(auth_header) = req.headers().get("Authorization") {
-        // simple auth validation
-        if auth_header.to_str().is_ok()
-            && auth_header.to_str().unwrap() == format!("Bearer {}", &CONFIG.auth_token)
-        {
-            let response = next.run(req).await;
-            return Ok(response);
-        }
+    if is_authorized(req.headers()) {
+        return Ok(next.run(req).await);
     }
     Err(unauthorized("Unauthorized"))
 }
@@ -72,4 +78,23 @@ pub fn create_routes() -> Router<Arc<AppState>> {
         .layer(middleware::from_fn(auth));
 
     routes.merge(auth_routes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn bearer_matches_only_the_exact_token() {
+        assert!(bearer_matches(&headers_with("Bearer secret"), "secret"));
+        assert!(!bearer_matches(&headers_with("Bearer wrong"), "secret"));
+        assert!(!bearer_matches(&headers_with("secret"), "secret"));
+        assert!(!bearer_matches(&HeaderMap::new(), "secret"));
+    }
 }
