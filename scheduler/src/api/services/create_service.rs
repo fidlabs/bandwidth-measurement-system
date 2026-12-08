@@ -62,7 +62,7 @@ pub async fn handle_create_service(
 ) -> Result<ApiResponse<CreateServiceResponse>, ApiResponse<()>> {
     // Validation
     if payload.topics.is_empty() {
-        return Err(bad_request("Field 'topics' cannot be empty"))?;
+        return Err(bad_request("Field 'topics' cannot be empty"));
     }
 
     // Validate and construct the details field based on the provider type
