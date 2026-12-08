@@ -19,7 +19,7 @@ async fn auth(req: Request, next: Next) -> Result<Response, ApiResponse<()>> {
     if let Some(auth_header) = req.headers().get("Authorization") {
         // simple auth validation
         if auth_header.to_str().is_ok()
-            && auth_header.to_str().unwrap() == format!("Bearer {}", &CONFIG.auth_token)
+            && auth_header.to_str().unwrap() == format!("Bearer {}", CONFIG.auth_token)
         {
             let response = next.run(req).await;
             return Ok(response);
