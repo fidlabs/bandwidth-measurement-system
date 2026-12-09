@@ -103,6 +103,7 @@ pub struct HeadError {
 }
 
 impl ResultMessage {
+    /// Result for a job the worker received after its start time
     pub fn aborted(
         run_id: Uuid,
         job_id: Uuid,
@@ -118,7 +119,7 @@ impl ResultMessage {
             is_success: false,
             download_result: Err(DownloadError {
                 error: error.clone(),
-                code: None,
+                code: Some(DownloadErrorCode::WorkerLate),
                 http_status: None,
             }),
             ping_result: Err(PingError {
@@ -234,6 +235,26 @@ mod tests {
                 code
             );
         }
+    }
+
+    #[test]
+    fn aborted_result_marks_download_as_worker_late() {
+        let message = ResultMessage::aborted(
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+            "worker".to_string(),
+            "Start time is in the past".to_string(),
+        );
+
+        let download = message.download_result.unwrap_err();
+        assert_eq!(download.error, "Start time is in the past");
+        assert_eq!(download.code, Some(DownloadErrorCode::WorkerLate));
+        assert_eq!(download.http_status, None);
+        assert_eq!(
+            message.ping_result.unwrap_err().error,
+            "Start time is in the past"
+        );
     }
 
     #[test]
