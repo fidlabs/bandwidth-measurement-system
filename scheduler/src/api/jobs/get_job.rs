@@ -66,6 +66,26 @@ Without a valid `Authorization: Bearer <token>` header, jobs that are not finish
 (`Created`, `Pending`, `Processing`) hide their target: `url` is an empty string and
 `details.entity` and `details.note` are omitted. Its sub jobs return no worker data,
 so the summary speeds are 0 until the job finishes.
+
+Each `worker_data` item holds one worker's results in `download`, `ping` and `head`.
+`is_success` follows the download result. A failed `download` has these fields:
+
+- `error`: the error text
+- `code`: what went wrong, one of the codes below
+- `http_status`: the HTTP status for `HTTP_STATUS`, otherwise `null`
+
+Download error codes:
+
+- `WORKER_LATE`: the worker got the job after its start time and did not download
+- `TIMEOUT`: the connection or the request to the target timed out
+- `CONNECT`: the worker could not connect to the target, DNS errors included
+- `HTTP_STATUS`: the target answered with a status other than 2xx
+- `BODY`: reading the response body failed
+- `EMPTY_BODY`: the target sent no bytes within the 60 s download window
+- `REQUEST_OTHER`: any other request error
+- `UNKNOWN`: a code that this scheduler version does not know
+
+Results saved before version 1.2.0 have no `code` and no `http_status`.
 "#,
     security((), ("bearer_auth" = [])),
     responses(
