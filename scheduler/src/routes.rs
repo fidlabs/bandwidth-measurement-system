@@ -138,7 +138,10 @@ mod tests {
         let unauthorized = axum::http::StatusCode::UNAUTHORIZED;
 
         assert_eq!(send("DELETE", uri, None).await, unauthorized);
-        assert_eq!(send("DELETE", uri, Some("Bearer wrong")).await, unauthorized);
+        assert_eq!(
+            send("DELETE", uri, Some("Bearer wrong")).await,
+            unauthorized
+        );
         assert_ne!(send("GET", uri, None).await, unauthorized);
     }
 }
