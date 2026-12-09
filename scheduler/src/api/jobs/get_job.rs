@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{
     debug_handler,
     extract::{Path, Query, State},
+    http::HeaderMap,
 };
 use axum_extra::extract::WithRejection;
 use common::api_response::*;
@@ -13,7 +14,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    job_repository::JobWithSubJobsWithData, state::AppState, sub_job_repository::SubJobType,
+    job_repository::JobWithSubJobsWithData, routes::is_authorized, state::AppState,
+    sub_job_repository::SubJobType,
 };
 
 #[derive(Deserialize, ToSchema, IntoParams)]
@@ -59,7 +61,13 @@ pub struct JobSummary {
     ),
     description = r#"
 **Get the job with sub jobs and worker data.**
+
+Without a valid `Authorization: Bearer <token>` header, jobs that are not finished
+(`Created`, `Pending`, `Processing`) hide their target: `url` is an empty string and
+`details.entity` and `details.note` are omitted. Its sub jobs return no worker data,
+so the summary speeds are 0 until the job finishes.
 "#,
+    security((), ("bearer_auth" = [])),
     responses(
         (status = 200, description = "Job Data", body = GetJobResponse),
         (status = 400, description = "Bad Request", body = ErrorResponse),
@@ -72,13 +80,14 @@ pub async fn handle_get_job(
     WithRejection(Path(path), _): WithRejection<Path<GetJobPathParams>, ApiResponse<ErrorResponse>>,
     Query(query): Query<GetJobQueryParams>,
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<ApiResponse<GetJobResponse>, ApiResponse<()>> {
     let job_id = path.job_id;
     let extended = query.extended.unwrap_or(false);
 
     info!("Getting data for job_id: {}", job_id);
 
-    let job = state
+    let mut job = state
         .repo
         .job
         .get_job_by_id_with_subjobs_and_data(job_id, extended)
@@ -92,6 +101,10 @@ pub async fn handle_get_job(
         })?;
 
     debug!("Job data found for job_id: {} {:?}", job_id, job);
+
+    if !is_authorized(&headers) {
+        job.hide_target_if_unfinished();
+    }
 
     let download_speeds_iter = job
         .sub_jobs

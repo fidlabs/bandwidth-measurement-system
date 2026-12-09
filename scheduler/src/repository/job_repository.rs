@@ -22,6 +22,15 @@ pub enum JobStatus {
     Canceled,
 }
 
+impl JobStatus {
+    pub fn is_finished(&self) -> bool {
+        matches!(
+            self,
+            JobStatus::Completed | JobStatus::Failed | JobStatus::Canceled
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct JobRepository {
     pool: PgPool,
@@ -132,6 +141,12 @@ impl JobDetails {
         }
     }
 }
+impl JobDetails {
+    fn hide_target(&mut self) {
+        self.entity = None;
+        self.note = None;
+    }
+}
 impl From<serde_json::Value> for JobDetails {
     fn from(value: serde_json::Value) -> Self {
         serde_json::from_value(value).expect("Failed to convert serde_json::Value to JobDetails")
@@ -157,6 +172,30 @@ pub struct JobWithSubJobs {
     pub details: JobDetails,
     #[schema(value_type = Vec<SubJob>)]
     pub sub_jobs: Json<Vec<SubJob>>,
+}
+
+// Without auth, a job that has not finished must not reveal what it will test:
+// a provider could otherwise see its own test queued and prepare for it.
+impl JobWithSubJobs {
+    pub fn hide_target_if_unfinished(&mut self) {
+        if !self.status.is_finished() {
+            self.url = String::new();
+            self.details.hide_target();
+        }
+    }
+}
+
+impl JobWithSubJobsWithData {
+    pub fn hide_target_if_unfinished(&mut self) {
+        if !self.status.is_finished() {
+            self.url = String::new();
+            self.details.hide_target();
+            // Worker results of earlier stages carry the target IP and request errors with the URL.
+            for sub_job in self.sub_jobs.iter_mut() {
+                sub_job.worker_data.clear();
+            }
+        }
+    }
 }
 
 impl JobRepository {
@@ -427,5 +466,106 @@ impl JobRepository {
         .await?;
 
         Ok(jobs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const URL: &str = "http://sp.example/piece/baga";
+
+    fn details() -> JobDetails {
+        JobDetails::new(
+            0,
+            100,
+            10,
+            Some("porep-deal:1:run:2:piece:baga".into()),
+            Some("note".into()),
+            1000,
+            100,
+        )
+    }
+
+    fn job_with_data(status: JobStatus) -> JobWithSubJobsWithData {
+        JobWithSubJobsWithData {
+            id: Uuid::new_v4(),
+            url: URL.into(),
+            routing_key: "us_east".into(),
+            status,
+            details: details(),
+            sub_jobs: Json(vec![SubJobWithData {
+                id: Uuid::new_v4(),
+                job_id: Uuid::new_v4(),
+                status: SubJobStatus::Completed,
+                r#type: SubJobType::CombinedDHP,
+                details: json!({}),
+                deadline_at: None,
+                worker_data: vec![WorkerData {
+                    id: Uuid::new_v4(),
+                    worker_name: "worker".into(),
+                    is_success: Some(false),
+                    download: json!({ "error": format!("RequestError: {URL}") }),
+                    ping: json!({ "ip": "1.2.3.4" }),
+                    head: json!({}),
+                }],
+            }]),
+        }
+    }
+
+    fn job(status: JobStatus) -> JobWithSubJobs {
+        JobWithSubJobs {
+            id: Uuid::new_v4(),
+            url: URL.into(),
+            routing_key: "us_east".into(),
+            status,
+            details: details(),
+            sub_jobs: Json(vec![]),
+        }
+    }
+
+    #[test]
+    fn unfinished_job_hides_target() {
+        for status in [
+            JobStatus::Created,
+            JobStatus::Pending,
+            JobStatus::Processing,
+        ] {
+            let mut job = job(status);
+            job.hide_target_if_unfinished();
+            let body = serde_json::to_value(&job).unwrap();
+
+            assert_eq!(body["url"], "");
+            assert!(body["details"].get("entity").is_none());
+            assert!(body["details"].get("note").is_none());
+            assert_eq!(body["routing_key"], "us_east");
+        }
+    }
+
+    #[test]
+    fn unfinished_job_with_data_hides_target_and_worker_data() {
+        let mut job = job_with_data(JobStatus::Processing);
+        job.hide_target_if_unfinished();
+        let body = serde_json::to_string(&job).unwrap();
+
+        assert!(!body.contains("sp.example"));
+        assert!(!body.contains("porep-deal"));
+        assert!(!body.contains("1.2.3.4"));
+        assert!(job.sub_jobs[0].worker_data.is_empty());
+    }
+
+    #[test]
+    fn finished_job_keeps_target() {
+        for status in [JobStatus::Completed, JobStatus::Failed, JobStatus::Canceled] {
+            let mut job = job_with_data(status);
+            job.hide_target_if_unfinished();
+
+            assert_eq!(job.url, URL);
+            assert!(job.details.entity.is_some());
+            assert!(job.details.note.is_some());
+            assert_eq!(job.sub_jobs[0].worker_data.len(), 1);
+        }
     }
 }
