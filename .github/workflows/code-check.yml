@@ -39,3 +39,8 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy
+
+      - name: Run Tests
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo test --workspace
