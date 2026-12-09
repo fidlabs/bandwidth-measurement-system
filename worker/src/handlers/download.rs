@@ -1,10 +1,12 @@
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use color_eyre::{eyre::bail, Result};
-use rabbitmq::{AccumulatingBytes, DownloadError, DownloadResult, IntervalBytes, JobMessage};
+use rabbitmq::{
+    AccumulatingBytes, DownloadError, DownloadErrorCode, DownloadResult, IntervalBytes, JobMessage,
+};
 use reqwest::{
     header::{ACCEPT, RANGE, USER_AGENT},
-    Client, Response,
+    Client, Response, StatusCode,
 };
 use tokio::time::{sleep, timeout};
 use tracing::{debug, error, info};
@@ -59,12 +61,49 @@ async fn wait_for_start_time(payload: &JobMessage) -> Result<()> {
     Ok(())
 }
 
+fn download_error(error: String, code: DownloadErrorCode) -> DownloadError {
+    DownloadError {
+        error,
+        code: Some(code),
+        http_status: None,
+    }
+}
+
+/// Maps an error from `request.send()`; reqwest 0.12.7 has no `is_dns()`, so DNS failures map to `Connect`
+fn send_error(e: &reqwest::Error) -> DownloadError {
+    let code = if e.is_timeout() {
+        DownloadErrorCode::Timeout
+    } else if e.is_connect() {
+        DownloadErrorCode::Connect
+    } else {
+        DownloadErrorCode::RequestOther
+    };
+    download_error(format!("RequestError: {e}"), code)
+}
+
+fn status_error(status: StatusCode) -> DownloadError {
+    DownloadError {
+        http_status: Some(status.as_u16()),
+        ..download_error(
+            format!("RequestFailed: {status}"),
+            DownloadErrorCode::HttpStatus,
+        )
+    }
+}
+
+fn chunk_error(e: &reqwest::Error) -> DownloadError {
+    let code = if e.is_timeout() {
+        DownloadErrorCode::Timeout
+    } else {
+        DownloadErrorCode::Body
+    };
+    download_error(format!("ChunkError: {e}"), code)
+}
+
 async fn download_chunk(response: &mut Response) -> Result<Option<Bytes>, DownloadError> {
     match timeout(MAX_DOWNLOAD_DURATION.to_std().unwrap(), response.chunk()).await {
         Ok(Ok(chunk)) => Ok(chunk),
-        Ok(Err(e)) => Err(DownloadError {
-            error: format!("ChunkError: {e}"),
-        }),
+        Ok(Err(e)) => Err(chunk_error(&e)),
         _ => Ok(None),
     }
 }
@@ -83,23 +122,17 @@ pub async fn process(job_id: Uuid, payload: JobMessage) -> Result<DownloadResult
         Vec::new();
 
     // Delay the download execution to sync the time on every worker
-    wait_for_start_time(&payload)
-        .await
-        .map_err(|e| DownloadError {
-            error: format!("TimeSyncError: {e}"),
-        })?;
+    wait_for_start_time(&payload).await.map_err(|e| {
+        download_error(format!("TimeSyncError: {e}"), DownloadErrorCode::WorkerLate)
+    })?;
 
     // TTFB starts here, after the sync wait, so it does not include the scheduled delay
     let request_start_time = Utc::now();
-    let mut response = request.send().await.map_err(|e| DownloadError {
-        error: format!("RequestError: {e}"),
-    })?;
+    let mut response = request.send().await.map_err(|e| send_error(&e))?;
     let time_to_first_byte_ms = (Utc::now() - request_start_time).num_milliseconds() as f64;
 
     if !response.status().is_success() {
-        return Err(DownloadError {
-            error: format!("RequestFailed: {}", response.status()),
-        });
+        return Err(status_error(response.status()));
     }
 
     debug!("Time to first byte: {} ms", time_to_first_byte_ms);
@@ -152,9 +185,10 @@ pub async fn process(job_id: Uuid, payload: JobMessage) -> Result<DownloadResult
     }
 
     if total_bytes == 0 {
-        return Err(DownloadError {
-            error: "Downloaded 0 bytes".to_string(),
-        });
+        return Err(download_error(
+            "Downloaded 0 bytes".to_string(),
+            DownloadErrorCode::EmptyBody,
+        ));
     }
 
     let end_time = Utc::now();
@@ -193,6 +227,8 @@ mod tests {
     const HEADERS_DELAY_MS: u64 = 300;
     const BODY_DELAY_MS: u64 = 1500;
     const SYNC_WAIT_SECS: i64 = 3;
+    // Leaves room for client setup on slow CI runners, so the job does not start late
+    const SHORT_SYNC_WAIT_MS: i64 = 500;
 
     /// Serves one request: headers after `HEADERS_DELAY_MS`, body `BODY_DELAY_MS` later
     async fn spawn_delayed_server() -> String {
@@ -216,6 +252,162 @@ mod tests {
         });
 
         format!("http://{addr}/file")
+    }
+
+    /// Serves one request with a fixed raw response, then keeps the socket open for `hold`
+    async fn spawn_raw_server(response: &'static [u8], hold: std::time::Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket.write_all(response).await.unwrap();
+            socket.flush().await.unwrap();
+            sleep(hold).await;
+        });
+
+        format!("http://{addr}/file")
+    }
+
+    fn job(url: String, download_start_time: DateTime<Utc>) -> JobMessage {
+        JobMessage {
+            job_id: Uuid::new_v4(),
+            sub_job_id: Uuid::new_v4(),
+            url,
+            start_time: Utc::now(),
+            download_start_time,
+            start_range: 0,
+            end_range: 3,
+            excluded_workers: vec![],
+            log_interval_ms: 100,
+        }
+    }
+
+    async fn process_err(url: String) -> DownloadError {
+        let payload = job(url, Utc::now() + Duration::milliseconds(SHORT_SYNC_WAIT_MS));
+        process(payload.job_id, payload).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn http_404_maps_to_http_status() {
+        let url = spawn_raw_server(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            std::time::Duration::ZERO,
+        )
+        .await;
+
+        let error = process_err(url).await;
+
+        assert_eq!(error.error, "RequestFailed: 404 Not Found");
+        assert_eq!(error.code, Some(DownloadErrorCode::HttpStatus));
+        assert_eq!(error.http_status, Some(404));
+    }
+
+    #[tokio::test]
+    async fn empty_body_maps_to_empty_body() {
+        let url = spawn_raw_server(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            std::time::Duration::ZERO,
+        )
+        .await;
+
+        let error = process_err(url).await;
+
+        assert_eq!(error.error, "Downloaded 0 bytes");
+        assert_eq!(error.code, Some(DownloadErrorCode::EmptyBody));
+        assert_eq!(error.http_status, None);
+    }
+
+    #[tokio::test]
+    async fn late_start_maps_to_worker_late() {
+        let payload = job(
+            "http://127.0.0.1:1/file".to_string(),
+            Utc::now() - Duration::seconds(1),
+        );
+
+        let error = process(payload.job_id, payload).await.unwrap_err();
+
+        assert!(
+            error
+                .error
+                .starts_with("TimeSyncError: Start time is in the past"),
+            "{}",
+            error.error
+        );
+        assert_eq!(error.code, Some(DownloadErrorCode::WorkerLate));
+    }
+
+    #[tokio::test]
+    async fn refused_connection_maps_to_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let error = process_err(format!("http://{addr}/file")).await;
+
+        assert!(error.error.starts_with("RequestError: "), "{}", error.error);
+        assert_eq!(error.code, Some(DownloadErrorCode::Connect));
+    }
+
+    #[tokio::test]
+    async fn connection_closed_before_response_maps_to_request_other() {
+        let url = spawn_raw_server(b"", std::time::Duration::ZERO).await;
+
+        let error = process_err(url).await;
+
+        assert!(error.error.starts_with("RequestError: "), "{}", error.error);
+        assert_eq!(error.code, Some(DownloadErrorCode::RequestOther));
+    }
+
+    #[tokio::test]
+    async fn truncated_body_maps_to_body() {
+        let url = spawn_raw_server(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nConnection: close\r\n\r\ndata",
+            std::time::Duration::ZERO,
+        )
+        .await;
+
+        let error = process_err(url).await;
+
+        assert!(error.error.starts_with("ChunkError: "), "{}", error.error);
+        assert_eq!(error.code, Some(DownloadErrorCode::Body));
+    }
+
+    // process() uses a client without a timeout, so these build one to get real reqwest timeouts
+    fn client_with_timeout() -> Client {
+        Client::builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn send_timeout_maps_to_timeout() {
+        let url = spawn_raw_server(b"", std::time::Duration::from_secs(5)).await;
+
+        let e = client_with_timeout().get(url).send().await.unwrap_err();
+        let error = send_error(&e);
+
+        assert!(error.error.starts_with("RequestError: "), "{}", error.error);
+        assert_eq!(error.code, Some(DownloadErrorCode::Timeout));
+    }
+
+    #[tokio::test]
+    async fn body_timeout_maps_to_timeout() {
+        let url = spawn_raw_server(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\n\r\n",
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+
+        let mut response = client_with_timeout().get(url).send().await.unwrap();
+        let e = response.chunk().await.unwrap_err();
+        let error = chunk_error(&e);
+
+        assert!(error.error.starts_with("ChunkError: "), "{}", error.error);
+        assert_eq!(error.code, Some(DownloadErrorCode::Timeout));
     }
 
     #[tokio::test]
