@@ -192,6 +192,15 @@ pub async fn process(job_id: Uuid, payload: JobMessage) -> Result<DownloadResult
     }
 
     let end_time = Utc::now();
+    // Logs are written only when a chunk arrives after a tick, so the bytes since the last
+    // tick need their own entry, or the logs would stop short of total_bytes
+    if bytes > 0 {
+        second_by_second_logs.push((
+            end_time,
+            IntervalBytes(bytes),
+            AccumulatingBytes(total_bytes),
+        ));
+    }
     let elapsed_secs = (end_time - download_start_time).num_milliseconds() as f64 / 1000.0;
     // Convert to bits and then to kilo and mega bits per second
     let download_speed = (total_bytes as f64 * 8.0) / (elapsed_secs * 1024.0 * 1024.0);
@@ -318,6 +327,28 @@ mod tests {
         assert_eq!(error.error, "Downloaded 0 bytes");
         assert_eq!(error.code, Some(DownloadErrorCode::EmptyBody));
         assert_eq!(error.http_status, None);
+    }
+
+    #[tokio::test]
+    async fn logs_end_with_the_total_bytes() {
+        let url = spawn_raw_server(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata",
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let payload = job(url, Utc::now() + Duration::milliseconds(SHORT_SYNC_WAIT_MS));
+
+        let result = process(payload.job_id, payload).await.unwrap();
+
+        let (_, _, AccumulatingBytes(last_total)) = result.second_by_second_logs.last().unwrap();
+        let interval_sum: usize = result
+            .second_by_second_logs
+            .iter()
+            .map(|(_, IntervalBytes(bytes), _)| bytes)
+            .sum();
+        assert_eq!(result.total_bytes, 4);
+        assert_eq!(*last_total, 4);
+        assert_eq!(interval_sum, 4);
     }
 
     #[tokio::test]
