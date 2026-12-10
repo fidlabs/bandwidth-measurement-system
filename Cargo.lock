@@ -968,7 +968,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "common"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "axum",
  "serde",
@@ -2508,7 +2508,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rabbitmq"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "amqprs",
  "anyhow",
@@ -2888,7 +2888,7 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "scheduler"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "amqprs",
  "anyhow",
@@ -4427,7 +4427,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "worker"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "amqprs",
  "anyhow",
