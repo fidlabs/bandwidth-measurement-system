@@ -1,5 +1,5 @@
 # syntax = docker/dockerfile:1.2
-FROM lukemathwalker/cargo-chef:latest-rust-1.80.1-slim-bookworm as base
+FROM lukemathwalker/cargo-chef:latest-rust-1.100.1-slim-bookworm as base
 RUN apt-get update && apt-get -y install clang cmake perl libfindbin-libs-perl pkg-config libssl-dev
 WORKDIR /app
 
