@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            INSERT INTO jobs (id, url, routing_key, status, details)\n            VALUES ($1, $2, $3, $4, $5)\n            RETURNING id, url, routing_key, status as \"status!: JobStatus\", details as \"details!: serde_json::Value\"\n            ",
+  "query": "INSERT INTO\n                    jobs (id, url, routing_key, status, details)\n               VALUES\n                    ($1, $2, $3, $4, $5)\n               ON CONFLICT (id) DO NOTHING\n               RETURNING\n                    id,\n                    url,\n                    routing_key,\n                    status AS \"status!: JobStatus\",\n                    details AS \"details!: serde_json::Value\"\n            ",
   "describe": {
     "columns": [
       {
@@ -74,5 +74,5 @@
       false
     ]
   },
-  "hash": "e5bb58d2f98a6a27de8df353e6d87eaea3af9b7429b41dc4947d2a7535727682"
+  "hash": "f4d0ee92d89d63dbc543093525141ee4fcd71a6dacad704c590d5f38170c1169"
 }

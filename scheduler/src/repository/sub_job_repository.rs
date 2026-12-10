@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{
     prelude::{FromRow, Type},
     types::Json,
-    PgPool,
+    PgConnection, PgPool,
 };
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -100,6 +100,7 @@ impl SubJobRepository {
 
     pub async fn create_sub_job(
         &self,
+        conn: &mut PgConnection,
         sub_job_id: Uuid,
         job_id: Uuid,
         status: SubJobStatus,
@@ -109,8 +110,8 @@ impl SubJobRepository {
         let sub_job = sqlx::query_as!(
           SubJob,
             r#"
-            INSERT INTO sub_jobs (id, job_id, status, type, details)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO sub_jobs (id, job_id, status, type, details, created_at)
+            VALUES ($1, $2, $3, $4, $5, clock_timestamp())
             RETURNING id, job_id, status as "status!: SubJobStatus", type as "type!: SubJobType", details, deadline_at
             "#,
             sub_job_id,
@@ -119,10 +120,36 @@ impl SubJobRepository {
             job_type as SubJobType,
             serde_json::to_value(details).unwrap(),
         )
-        .fetch_one(&self.pool)
+        .fetch_one(conn)
         .await?;
 
         Ok(sub_job)
+    }
+
+    pub async fn fail_unfinished_sub_jobs_by_job_id(
+        &self,
+        conn: &mut PgConnection,
+        job_id: &Uuid,
+        error_message: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            r#"UPDATE
+                    sub_jobs
+               SET
+                    status = $1,
+                    details = JSONB_SET(details, '{error}', TO_JSONB($3::text), true)
+               WHERE
+                    job_id = $2
+                    AND status IN ('Created', 'Pending', 'Processing')
+            "#,
+            SubJobStatus::Failed as SubJobStatus,
+            job_id,
+            error_message,
+        )
+        .execute(conn)
+        .await?;
+
+        Ok(())
     }
 
     pub async fn update_sub_job_status(

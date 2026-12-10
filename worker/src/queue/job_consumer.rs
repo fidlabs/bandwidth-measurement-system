@@ -6,7 +6,7 @@ use amqprs::{
     BasicProperties, Deliver,
 };
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use color_eyre::{eyre::eyre, Result};
 use rabbitmq::{JobMessage, Message, Publisher, ResultMessage, WorkerStatusJobDetails};
 use serde_json;
@@ -61,6 +61,17 @@ impl JobConsumer {
             sub_job_id,
             worker_name: CONFIG.worker_name.to_string(),
         };
+
+        if let Some(reason) = not_after_error(&job_message, Utc::now()) {
+            error!("{}", reason);
+            return Ok(ResultMessage::aborted(
+                run_id,
+                job_id,
+                sub_job_id,
+                CONFIG.worker_name.to_string(),
+                reason,
+            ));
+        }
 
         if job_message.start_time < Utc::now() {
             error!(
@@ -146,6 +157,14 @@ impl JobConsumer {
     }
 }
 
+/// Error when the job reached the worker after its `not_after` time
+fn not_after_error(job_message: &JobMessage, now: DateTime<Utc>) -> Option<String> {
+    job_message
+        .not_after
+        .filter(|not_after| now > *not_after)
+        .map(|not_after| format!("Job received after not_after {}", not_after.to_rfc3339()))
+}
+
 #[async_trait]
 impl AsyncConsumer for JobConsumer {
     async fn consume(
@@ -168,5 +187,45 @@ impl AsyncConsumer for JobConsumer {
         let args = BasicAckArguments::new(deliver.delivery_tag(), false);
         channel.basic_ack(args).await.unwrap();
         debug!("Acked message");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration;
+
+    use super::*;
+
+    fn job_message(not_after: Option<DateTime<Utc>>) -> JobMessage {
+        let now = Utc::now();
+        JobMessage {
+            job_id: Uuid::new_v4(),
+            sub_job_id: Uuid::new_v4(),
+            url: "http://localhost/file".to_string(),
+            start_time: now,
+            download_start_time: now,
+            start_range: 0,
+            end_range: 1,
+            excluded_workers: vec![],
+            log_interval_ms: 1000,
+            not_after,
+        }
+    }
+
+    #[test]
+    fn skips_job_past_not_after() {
+        let now = Utc::now();
+        let message = job_message(Some(now - Duration::seconds(1)));
+
+        let reason = not_after_error(&message, now).expect("job past not_after must be skipped");
+        assert!(reason.contains("not_after"));
+    }
+
+    #[test]
+    fn runs_job_before_not_after_or_without_it() {
+        let now = Utc::now();
+
+        assert!(not_after_error(&job_message(Some(now + Duration::seconds(1))), now).is_none());
+        assert!(not_after_error(&job_message(None), now).is_none());
     }
 }
