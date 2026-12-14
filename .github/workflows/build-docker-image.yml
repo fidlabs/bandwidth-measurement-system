@@ -55,7 +55,7 @@ jobs:
 
       - name: Build tag and push Docker image
         id: base-build-image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -76,7 +76,7 @@ jobs:
             type=ref,event=pr,pattern={{branch}}
 
       - name: Build tag and push AWS Worker Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
