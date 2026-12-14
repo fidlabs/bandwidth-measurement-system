@@ -106,6 +106,7 @@ async fn process_status_created(
             end_range: job.details.end_range,
             excluded_workers,
             log_interval_ms: job.details.log_interval_ms,
+            not_after: job.details.not_after,
         },
     };
 

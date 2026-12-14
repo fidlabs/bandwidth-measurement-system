@@ -7,6 +7,22 @@ jobs:
   format_and_lint:
     runs-on: ubuntu-latest
 
+    # The scheduler's #[sqlx::test] tests create their own databases on this server
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pguser
+          POSTGRES_PASSWORD: pgpassword
+          POSTGRES_DB: bms
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -43,4 +59,5 @@ jobs:
       - name: Run Tests
         env:
           SQLX_OFFLINE: "true"
+          DATABASE_URL: postgres://pguser:pgpassword@localhost:5432/bms
         run: cargo test --workspace

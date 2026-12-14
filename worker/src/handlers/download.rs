@@ -291,6 +291,7 @@ mod tests {
             end_range: 3,
             excluded_workers: vec![],
             log_interval_ms: 100,
+            not_after: None,
         }
     }
 
@@ -455,6 +456,7 @@ mod tests {
             end_range: 3,
             excluded_workers: vec![],
             log_interval_ms: 100,
+            not_after: None,
         };
 
         let result = process(payload.job_id, payload).await.unwrap();

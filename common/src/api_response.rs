@@ -6,18 +6,19 @@ use axum::{
 use serde::Serialize;
 use utoipa::ToSchema;
 
-#[derive(Serialize, ToSchema, Clone)]
+#[derive(Serialize, ToSchema, Clone, Debug)]
 pub struct ErrorResponse {
     error: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum ApiResponse<T> {
     BadRequest(Json<ErrorResponse>),
     InternalServerError(Json<ErrorResponse>),
     NotFound(Json<ErrorResponse>),
     Unauthorized(Json<ErrorResponse>),
     TooManyRequests(Json<ErrorResponse>),
+    Conflict(Json<ErrorResponse>),
     OkResponse(Json<T>),
 }
 
@@ -61,6 +62,7 @@ where
             ApiResponse::TooManyRequests(json) => {
                 (StatusCode::TOO_MANY_REQUESTS, json).into_response()
             }
+            ApiResponse::Conflict(json) => (StatusCode::CONFLICT, json).into_response(),
         }
     }
 }
@@ -87,4 +89,8 @@ pub fn unauthorized<T: Into<String>>(msg: T) -> ApiResponse<()> {
 
 pub fn too_many_requests<T: Into<String>>(msg: T) -> ApiResponse<()> {
     ApiResponse::TooManyRequests(Json(ErrorResponse { error: msg.into() }))
+}
+
+pub fn conflict<T: Into<String>>(msg: T) -> ApiResponse<()> {
+    ApiResponse::Conflict(Json(ErrorResponse { error: msg.into() }))
 }
